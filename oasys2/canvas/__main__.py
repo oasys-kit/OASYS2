@@ -12,6 +12,7 @@ import pickle
 import shlex
 import shutil
 import signal
+import threading
 import time
 import platform
 
@@ -496,7 +497,18 @@ def main(argv=None):
             status = False
 
         if automatic_saver_thread.isRunning():
-            automatic_saver_thread.deleteLater()
+            # automatic_saver_thread.deleteLater() alone is not enough: by this point
+            # app.exec() has already returned, so there is no event loop left to process
+            # a deferred deletion, and it never asks the thread's own long_running() loop
+            # to stop. That loop normally only exits via an unhandled exception, so the
+            # underlying native thread (still calling into the interpreter from inside
+            # time.sleep()) stays alive forever, which keeps the whole python process from
+            # exiting even after sys.exit() is reached. request_stop() uses a
+            # threading.Event, which is woken up immediately regardless of any Qt event
+            # loop, so the loop exits, the thread's run() returns, and wait() can join it.
+            automatic_saver.request_stop()
+            automatic_saver_thread.quit()
+            automatic_saver_thread.wait(5000)
 
         # Collect any cycles before deleting the QApplication instance
         gc.collect()
@@ -522,18 +534,25 @@ class SaveWorkspaceObj(QObject):
     def __init__(self, canvas_window):
        QObject.__init__(self)
        self.canvas_window = canvas_window
+       self._stop_event = threading.Event()
+
+    def request_stop(self):
+        # Thread-safe: threading.Event.set() can be called from any thread (here, the
+        # main thread during shutdown) and immediately wakes up a pending wait() below,
+        # regardless of whether this object's own thread has an event loop running.
+        self._stop_event.set()
 
     def long_running(self):
         try:
-            while True:
+            while not self._stop_event.is_set():
                 minutes = self.get_minutes(QSettings().value("output/automatic-save-minutes", 0, type=int))
 
                 if minutes == 0:
-                    time.sleep(10) # in order to not waste CPU
+                    self._stop_event.wait(10) # in order to not waste CPU
                 else:
-                    time.sleep(60*minutes)
+                    if self._stop_event.wait(60*minutes): break
                     self.canvas_window.automatic_save.emit()
-        except:
+        finally:
             self.finished.emit()
 
     def get_minutes(self, minutes_index):
@@ -545,4 +564,7 @@ class SaveWorkspaceObj(QObject):
         else:                    return 0
 
 if __name__ == "__main__":
-    sys.exit(main())
+    status = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(status)
