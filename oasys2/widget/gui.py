@@ -1,18 +1,22 @@
 import os
 import numbers
+import warnings
+
 import numpy
 
 from AnyQt.QtCore import Qt
 from AnyQt.QtWidgets import (
     QFileDialog, QMessageBox, QLabel, QTextEdit, QListWidget, QListWidgetItem,
-    QTreeView, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QApplication)
+    QTreeView, QStyledItemDelegate, QStyleOptionViewItem, QStyle, QApplication, QComboBox)
 from AnyQt.QtCore import pyqtSignal, QSize
 
 import orangewidget.gui as orange_gui
 from orangewidget.gui import (miscellanea, lineEdit as orange_lineEdit, widgetBox as orange_widgetBox,
                               tabWidget as orange_tabWidget, createTabPage as orange_createTabPage,
                               comboBox, button, IndicatorItemDelegate, OWComponent,
-                              getdeepattr, connectControl, ControlledCallFront, disable_opposite, ControlledCallback, FunctionCallback)
+                              getdeepattr, connectControl, ControlledCallFront, disable_opposite, ControlledCallback, FunctionCallback,
+                              OrangeComboBox, OrangeComboBoxSearch)
+from orangewidget.utils.itemmodels import PyListModel
 
 current_canvas_window = None
 
@@ -82,6 +86,133 @@ def lineEdit(widget, master, value, label=None, labelWidth=None,
     ledit.setStyleSheet("background-color: white;")
 
     return ledit
+
+def comboBox(widget, master, value, box=None, label=None, labelWidth=None,
+             orientation=Qt.Vertical, items=(), callback=None,
+             sendSelectedValue=None, emptyString=None, editable=False,
+             contentsLength=None, searchable=False, *, model=None,
+             tooltips=None, **misc):
+    """
+    Construct a combo box.
+
+    The `value` attribute of the `master` contains the text or the
+    index of the selected item.
+
+    :param widget: the widget into which the box is inserted
+    :type widget: QWidget or None
+    :param master: master widget
+    :type master: OWWidget or OWComponent
+    :param value: the master's attribute with which the value is synchronized
+    :type value:  str
+    :param box: tells whether the widget has a border, and its label
+    :type box: int or str or None
+    :param orientation: tells whether to put the label above or to the left
+    :type orientation: `Qt.Horizontal` (default), `Qt.Vertical` or
+        instance of `QLayout`
+    :param label: a label that is inserted into the box
+    :type label: str
+    :param labelWidth: the width of the label
+    :type labelWidth: int
+    :param callback: a function that is called when the value is changed
+    :type callback: function
+    :param items: items (optionally with data) that are put into the box
+    :type items: tuple of str or tuples
+    :param sendSelectedValue: decides whether the `value` contains the text
+        of the selected item (`True`) or its index (`False`). If omitted
+        (or `None`), the type will match the current value type, or index,
+        if the current value is `None`.
+    :type sendSelectedValue: bool or `None`
+    :param emptyString: the string value in the combo box that gets stored as
+        an empty string in `value`
+    :type emptyString: str
+    :param editable: a flag telling whether the combo is editable. Editable is
+        ignored when searchable=True.
+    :type editable: bool
+    :param int contentsLength: Contents character length to use as a
+        fixed size hint. When not None, equivalent to::
+
+            combo.setSizeAdjustPolicy(
+                QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(contentsLength)
+    :param searchable: decides whether combo box has search-filter option
+    :type searchable: bool
+    :param tooltips: tooltips for individual items; applied only if model is None
+    :type tooltips: list of str
+    :rtype: QComboBox
+    """
+    widget_label = None
+    if box or label:
+        hb = widgetBox(widget, box, orientation,
+                       addToLayout=misc.get('addToLayout', True))
+        misc['addToLayout'] = False
+        if label is not None:
+            widget_label = widgetLabel(hb, label, labelWidth)
+    else:
+        hb = widget
+
+    if searchable:
+        combo = OrangeComboBoxSearch(hb)
+        if editable:
+            warnings.warn(
+                "'editable' is ignored for searchable combo box."
+            )
+    else:
+        combo = OrangeComboBox(hb, editable=editable)
+
+    if contentsLength is not None:
+        combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(contentsLength)
+
+    combo.box = hb
+    combo.label = widget_label
+    for item in items:
+        if isinstance(item, (tuple, list)):
+            combo.addItem(*item)
+        else:
+            combo.addItem(str(item))
+
+    if value:
+        combo.setObjectName(value)
+        cindex = int(getdeepattr(master, value))
+        if model is not None:
+            combo.setModel(model)
+        if isinstance(model, PyListModel):
+            callfront = orange_gui.CallFrontComboBoxModel(combo, model)
+            callfront.action(cindex)
+            connectControl(
+                master, value, callback, combo.activated[int],
+                callfront,
+                orange_gui.ValueCallbackComboModel(master, value, model))
+        else:
+            if isinstance(cindex, str):
+                if items and cindex in items:
+                    cindex = items.index(cindex)
+                else:
+                    cindex = 0
+            if cindex > combo.count() - 1:
+                cindex = 0
+            combo.setCurrentIndex(cindex)
+            if sendSelectedValue:
+                connectControl(
+                    master, value, callback, combo.textActivated,
+                    orange_gui.CallFrontComboBox(combo, emptyString),
+                    orange_gui.ValueCallbackCombo(master, value, emptyString))
+            else:
+                connectControl(
+                    master, value, callback, combo.activated[int],
+                    orange_gui.CallFrontComboBox(combo, emptyString))
+
+    if tooltips is not None and model is None:
+        for i, tip in enumerate(tooltips):
+            combo.setItemData(i, tip, Qt.ToolTipRole)
+
+    if misc.pop("valueType", False):
+        orange_gui.log.warning("comboBox no longer accepts argument 'valueType'")
+    miscellanea(combo, hb, widget, **misc)
+    combo.emptyString = emptyString
+    return combo
+
 
 def widgetBox(widget, box=None, orientation='vertical', margin=None, spacing=4, height=None, width=None, **misc):
 
