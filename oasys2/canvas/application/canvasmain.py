@@ -1074,7 +1074,13 @@ class OASYSMainWindow(canvasmain.CanvasMainWindow):
 
             mbox = QMessageBox(dialog, icon=QMessageBox.Information, text=message, standardButtons=QMessageBox.Ok | QMessageBox.No)
             mbox.setWindowFlags(Qt.Sheet | Qt.MSWindowsFixedSizeDialogHint)
-            mbox.setModal(True)
+            # Window-modal (not setModal(True)/ApplicationModal): mbox is shown here via
+            # show() while `dialog` itself is later driven by its own exec() call below.
+            # Two ApplicationModal widgets both held open at once (mbox shown, then dialog
+            # entering its own modal loop) deadlock Qt's modal widget stack - dialog.exec()
+            # never returns and nothing repaints. WindowModal confines mbox's modality to
+            # its parent `dialog` and is compatible with `dialog` separately going modal.
+            mbox.setWindowModality(Qt.WindowModal)
             dialog.show()
             mbox.show()
 
